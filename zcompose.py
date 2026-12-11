@@ -623,6 +623,15 @@ def _missing_ifaces_for_run(cfg: Config, targets: list[App]) -> list[str]:
     return sorted(i for i in needed if not _iface_exists(i))
 
 
+def _cached_kconfig(build_dir: Path) -> set[str]:
+    """Kconfig symbols set from the command line in an earlier CMake run."""
+    try:
+        text = (build_dir / "CMakeCache.txt").read_text(errors="replace")
+    except OSError:
+        return set()
+    return set(re.findall(r"^(?:CLI_)?CONFIG_(\w+):", text, re.MULTILINE))
+
+
 def _qstring(v: str) -> str:
     """Kconfig string value, passed as the raw arg to ``-DCONFIG_X=...``."""
     return f'"{v}"'
@@ -813,8 +822,25 @@ class Compose:
                     f"CONFIG_{k} (auto={auto[k]!r}, user={v!r})"
                 )
 
-        if effective or app.extra_build_args:
+        # Zephyr keeps every -DCONFIG_X in the CMake cache (also as
+        # CLI_CONFIG_X) and re-applies it on each reconfigure, even once it is
+        # gone from the command line. Drop the ones we no longer pass.
+        passed = set(effective) | {
+            m.group(1)
+            for a in app.extra_build_args
+            if (m := re.match(r"-DCONFIG_(\w+)(?::\w+)?=", a))
+        }
+        stale = sorted(_cached_kconfig(ctx.build_dir(app)) - passed)
+        if stale:
+            self.inf(
+                f"{app.name}: dropping stale Kconfig from build cache: "
+                + ", ".join(f"CONFIG_{k}" for k in stale)
+            )
+
+        if effective or app.extra_build_args or stale:
             cmd.append("--")
+        for k in stale:
+            cmd += [f"-UCONFIG_{k}", f"-UCLI_CONFIG_{k}"]
         for k, v in effective.items():
             cmd.append(f"-DCONFIG_{k}={v}")
         cmd += app.extra_build_args
@@ -828,14 +854,20 @@ class Compose:
         net = ctx.config.networks[app.network]
 
         if app.base_board == "native_sim":
-            out["ETH_NATIVE_TAP_DRV_NAME"] = _qstring(app.iface)
+            # Zephyr 4.5 moved the TAP settings from Kconfig to devicetree, but
+            # the driver's command line options work across versions.
+            tap_args = [f"--eth-if={app.iface}"]
             if app.mac:
-                out["ETH_NATIVE_TAP_RANDOM_MAC"] = "n"
-                out["ETH_NATIVE_TAP_MAC_ADDR"] = _qstring(app.mac.lower())
+                tap_args.append(f"--mac-addr={app.mac.lower()}")
+            out["NATIVE_EXTRA_CMDLINE_ARGS"] = _qstring(" ".join(tap_args))
+
+        # NET_CONFIG_NEED_IPV4/6 only exist when NET_CONFIG_AUTO_INIT is on.
+        auto_init = app.extra_build_config.get("NET_CONFIG_AUTO_INIT") != "n"
 
         if app.ipv4:
             out["NET_CONFIG_SETTINGS"] = "y"
-            out["NET_CONFIG_NEED_IPV4"] = "y"
+            if auto_init:
+                out["NET_CONFIG_NEED_IPV4"] = "y"
             out["NET_CONFIG_MY_IPV4_ADDR"] = _qstring(app.ipv4)
             assert net.ipv4_subnet is not None
             out["NET_CONFIG_MY_IPV4_NETMASK"] = _qstring(str(net.ipv4_subnet.netmask))
@@ -845,7 +877,8 @@ class Compose:
 
         if app.ipv6:
             out["NET_CONFIG_SETTINGS"] = "y"
-            out["NET_CONFIG_NEED_IPV6"] = "y"
+            if auto_init:
+                out["NET_CONFIG_NEED_IPV6"] = "y"
             out["NET_CONFIG_MY_IPV6_ADDR"] = _qstring(app.ipv6)
 
         return out

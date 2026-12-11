@@ -275,9 +275,11 @@ For `native_sim` boards:
 
 | Kconfig | Value |
 | --- | --- |
-| `ETH_NATIVE_TAP_DRV_NAME` | the app's TAP interface name |
-| `ETH_NATIVE_TAP_RANDOM_MAC` | `n` (when a MAC was allocated) |
-| `ETH_NATIVE_TAP_MAC_ADDR` | the allocated MAC (lower-case) |
+| `NATIVE_EXTRA_CMDLINE_ARGS` | `--eth-if=<TAP interface>`, plus `--mac-addr=<MAC>` (lower-case) when a MAC was allocated |
+
+On Zephyr versions older than 4.5, the TAP driver ignores `--mac-addr` unless
+random MACs are disabled: add `ETH_NATIVE_TAP_RANDOM_MAC: n` to
+`extra-build.config` if you need the allocated MAC there.
 
 When the app has an IPv4 address:
 
@@ -296,6 +298,16 @@ When the app has an IPv6 address:
 | `NET_CONFIG_SETTINGS` | `y` |
 | `NET_CONFIG_NEED_IPV6` | `y` |
 | `NET_CONFIG_MY_IPV6_ADDR` | the app's IPv6 |
+
+`NET_CONFIG_NEED_IPV4`/`NET_CONFIG_NEED_IPV6` depend on `NET_CONFIG_AUTO_INIT`, so
+they are not injected when `extra-build.config` sets `NET_CONFIG_AUTO_INIT: n`.
+If you disable it in a `.conf` file instead, Kconfig drops them with a warning.
+
+Zephyr remembers every `-DCONFIG_*` option in the build directory's CMake cache
+and keeps applying it after it disappears from the command line. Before each
+build, `zcompose` therefore removes (`-U`) the cached `CONFIG_*` options it no
+longer passes, so options dropped from `extra-build.config` (or no longer
+injected) stop taking effect without a pristine build.
 
 ## Variable substitution
 
